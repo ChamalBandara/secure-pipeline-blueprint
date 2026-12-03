@@ -1,0 +1,123 @@
+name: Reusable DevSecOps Security Gate
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: "Python version for test execution"
+        type: string
+        default: "3.12"
+      terraform-dir:
+        description: "Directory containing Terraform IaC files"
+        type: string
+        default: "infra/terraform"
+      dockerfile-path:
+        description: "Path to application Dockerfile"
+        type: string
+        default: "app/Dockerfile"
+      semgrep-config:
+        description: "Path to Semgrep rules YAML"
+        type: string
+        default: "policies/semgrep-rules.yml"
+      scan-severity:
+        description: "Minimum Trivy severity that fails the pipeline"
+        type: string
+        default: "HIGH,CRITICAL"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  secret-and-sast:
+    name: Secrets (Gitleaks) & SAST (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Secret detection with Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: SAST scan with Semgrep
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/src:ro" semgrep/semgrep:latest \
+            semgrep scan --config "/src/${{ inputs.semgrep-config }}" --error /src/app
+
+  iac-and-policy:
+    name: Terraform Validate & OPA Policy-as-Code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform format check
+        working-directory: ${{ inputs.terraform-dir }}
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init & validate (offline backend)
+        working-directory: ${{ inputs.terraform-dir }}
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+      - name: OPA Conftest policy gate (Terraform & Dockerfile)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/project:ro" openpolicyagent/conftest:latest \
+            test "/project/${{ inputs.terraform-dir }}" --policy /project/policies/terraform.rego --parser hcl2
+          docker run --rm -v "${{ github.workspace }}:/project:ro" openpolicyagent/conftest:latest \
+            test "/project/${{ inputs.dockerfile-path }}" --policy /project/policies/dockerfile.rego --parser dockerfile
+
+      - name: Trivy IaC & Filesystem misconfiguration scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: ${{ inputs.scan-severity }}
+          format: sarif
+          output: trivy-fs.sarif
+          exit-code: "1"
+
+      - name: Upload Trivy SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-fs.sarif
+        continue-on-error: true
+
+  container-and-sbom:
+    name: Container Build, Trivy Scan & CycloneDX SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build hardened container image
+        run: docker build -f "${{ inputs.dockerfile-path }}" -t blueprint-app:ci .
+
+      - name: Scan container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: blueprint-app:ci
+          severity: ${{ inputs.scan-severity }}
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Generate CycloneDX 1.5 SBOM
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: blueprint-app:ci
+          format: cyclonedx
+          output: container-sbom.cdx.json
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: container-cyclonedx-sbom
+          path: container-sbom.cdx.json

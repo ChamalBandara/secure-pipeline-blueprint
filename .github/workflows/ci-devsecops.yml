@@ -1,0 +1,37 @@
+name: CI & DevSecOps Blueprint Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  unit-tests:
+    name: Python Unit & Blueprint Policy Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unittest suite
+        run: python -m unittest discover -s tests -v
+
+  devsecops-gates:
+    name: Reusable DevSecOps Gates
+    needs: unit-tests
+    uses: ./.github/workflows/reusable-devsecops.yml
+    with:
+      python-version: "3.12"
+      terraform-dir: "infra/terraform"
+      dockerfile-path: "app/Dockerfile"
+      semgrep-config: "policies/semgrep-rules.yml"
+      scan-severity: "HIGH,CRITICAL"
