@@ -1,0 +1,100 @@
+// Declarative Jenkins Secure SDLC Pipeline mirroring .github/workflows/ci-devsecops.yml
+// Zero hardcoded secrets: configure registry/cloud credentials via Jenkins Credentials / OIDC.
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        ansiColor('xterm')
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+    }
+
+    environment {
+        IMAGE_NAME = "secure-pipeline-blueprint"
+        IMAGE_TAG  = "${env.GIT_COMMIT ? env.GIT_COMMIT.take(12) : 'local'}"
+        REPORTS_DIR = "reports"
+    }
+
+    stages {
+        stage('Checkout & Prep') {
+            steps {
+                checkout scm
+                sh 'mkdir -p ${REPORTS_DIR}'
+            }
+        }
+
+        stage('Unit & Security Policy Tests') {
+            steps {
+                sh 'python3 -m unittest discover -s tests -v'
+            }
+        }
+
+        stage('Secret Scan (Gitleaks)') {
+            steps {
+                sh '''
+                    docker run --rm -v "${WORKSPACE}:/repo:ro" zricethezav/gitleaks:latest \
+                      detect --source="/repo" --no-banner --redact \
+                      --report-format=sarif --report-path="/repo/${REPORTS_DIR}/gitleaks.sarif" || true
+                    docker run --rm -v "${WORKSPACE}:/repo:ro" zricethezav/gitleaks:latest \
+                      detect --source="/repo" --no-banner --redact
+                '''
+            }
+        }
+
+        stage('SAST (Semgrep)') {
+            steps {
+                sh '''
+                    docker run --rm -v "${WORKSPACE}:/src:ro" semgrep/semgrep:latest \
+                      semgrep scan --config /src/policies/semgrep-rules.yml --error /src/app
+                '''
+            }
+        }
+
+        stage('Terraform Validate & Policy-as-Code (OPA Conftest)') {
+            steps {
+                sh '''
+                    docker run --rm -v "${WORKSPACE}/infra/terraform:/tf" -w /tf hashicorp/terraform:1.9 \
+                      fmt -check -recursive
+                    docker run --rm -v "${WORKSPACE}/infra/terraform:/tf" -w /tf hashicorp/terraform:1.9 \
+                      sh -c "terraform init -backend=false && terraform validate"
+                    docker run --rm -v "${WORKSPACE}:/project:ro" openpolicyagent/conftest:latest \
+                      test /project/infra/terraform --policy /project/policies/terraform.rego --parser hcl2
+                    docker run --rm -v "${WORKSPACE}:/project:ro" openpolicyagent/conftest:latest \
+                      test /project/app/Dockerfile --policy /project/policies/dockerfile.rego --parser dockerfile
+                '''
+            }
+        }
+
+        stage('Build Hardened Container') {
+            steps {
+                sh 'docker build -f app/Dockerfile -t ${IMAGE_NAME}:${IMAGE_TAG} .'
+            }
+        }
+
+        stage('Container & IaC Scan (Trivy) + CycloneDX SBOM') {
+            steps {
+                sh '''
+                    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+                      -v "${WORKSPACE}/${REPORTS_DIR}:/reports" aquasec/trivy:latest \
+                      image --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed "${IMAGE_NAME}:${IMAGE_TAG}"
+
+                    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+                      -v "${WORKSPACE}/${REPORTS_DIR}:/reports" aquasec/trivy:latest \
+                      image --format cyclonedx --output /reports/sbom.cdx.json "${IMAGE_NAME}:${IMAGE_TAG}"
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: "${REPORTS_DIR}/**", allowEmptyArchive: true
+            sh 'docker rmi -f ${IMAGE_NAME}:${IMAGE_TAG} || true'
+        }
+        failure {
+            echo 'DevSecOps security gate failed. Review scan reports before promotion.'
+        }
+    }
+}
