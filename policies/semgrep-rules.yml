@@ -1,0 +1,40 @@
+rules:
+  - id: python-no-eval-exec
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+    message: "Avoid dynamic eval()/exec() calls to prevent arbitrary code execution."
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-95"
+      category: security
+
+  - id: python-subprocess-shell-true
+    pattern: subprocess.$FUNC(..., shell=True, ...)
+    message: "Avoid subprocess calls with shell=True; pass an argument list instead."
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-78"
+      category: security
+
+  - id: python-unsafe-yaml-load
+    pattern: yaml.load($DATA)
+    message: "Use yaml.safe_load() instead of yaml.load() to prevent unsafe deserialization."
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-502"
+      category: security
+
+  - id: python-unsafe-pickle
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+    message: "Avoid deserializing untrusted data with pickle; prefer JSON or safetensors."
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-502"
+      category: security
