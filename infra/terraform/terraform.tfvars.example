@@ -1,0 +1,7 @@
+# Example configuration — never commit real secrets or production credentials.
+project_id        = "example-devsecops-project-01"
+region            = "europe-west2"
+environment       = "dev"
+service_name      = "secure-pipeline-svc"
+image_uri         = "europe-west2-docker.pkg.dev/example-devsecops-project-01/secure-pipeline-svc-images/app@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+github_repository = "ChamalBandara/secure-pipeline-blueprint"
