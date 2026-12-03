@@ -21,7 +21,7 @@ class TestBlueprintSecurityInvariants(unittest.TestCase):
 
     def test_dockerfile_enforces_pinned_base_non_root_and_healthcheck(self) -> None:
         df = (ROOT / "app" / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("FROM python:3.12.8-slim", df)
+        self.assertIn("FROM python:3.13-slim", df)
         self.assertNotIn(":latest", df)
         self.assertIn("USER 10001:10001", df)
         self.assertIn("HEALTHCHECK", df)
