@@ -6,9 +6,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Patch OS packages, strip package manager (pip) from runtime image to eliminate vendored CVEs,
+# and create a dedicated unprivileged user.
 RUN apt-get update && \
     apt-get upgrade -y --no-install-recommends && \
     rm -rf /var/lib/apt/lists/* && \
+    python -m pip uninstall -y pip || true && \
+    rm -rf /usr/local/lib/python3.13/site-packages/pip* /usr/local/bin/pip* && \
     groupadd --gid 10001 appgroup && \
     useradd --uid 10001 --gid appgroup --create-home --shell /usr/sbin/nologin appuser
 
